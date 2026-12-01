@@ -19,7 +19,6 @@ LastEditors: WR(captain-wangrun-cn)
 LastEditTime: 2026-12-01 02:44:47
 FilePath: \TuringVM\core\__init__.py
 '''
-from curses.ascii import isdigit
 import logging
 import asyncio
 import config
