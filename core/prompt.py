@@ -1,11 +1,16 @@
 from typing import Literal
 import aiofiles
+from pathlib import Path
+
+
+PROMPT_ROOT = Path(__file__).resolve().parent.parent / "prompt"
 
 
 async def get_prompt(type: Literal["prompt", "template"], name: str) -> str:
     """
     Get the prompt or template based on the specified type.
     """
-    async with aiofiles.open(f"../prompt{"/template/" if type == "template" else "/"}{name}.{"md" if type == "prompt" else "jinja2"}", mode="r", encoding="utf-8") as f:
+    prompt_path = PROMPT_ROOT / ("template" if type == "template" else "") / f"{name}.{'jinja2' if type == 'template' else 'md'}"
+    async with aiofiles.open(prompt_path, mode="r", encoding="utf-8") as f:
         content = await f.read()
     return content

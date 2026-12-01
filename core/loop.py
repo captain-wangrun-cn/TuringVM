@@ -2,7 +2,7 @@
 Author: WR(captain-wangrun-cn)
 Date: 2026-12-01 12:45:27
 LastEditors: WR(captain-wangrun-cn)
-LastEditTime: 2026-12-01 16:51:17
+LastEditTime: 2026-12-01 21:49:55
 FilePath: \TuringVM\core\loop.py
 '''
 import asyncio
@@ -17,23 +17,43 @@ from .providers import model, tools
 async def smart_loop():
     logging.info(f"Starting smart loop...")
 
+    config_data = await config.get_config()
+    interval = config_data.get("interval", 60)
+    if not isinstance(interval, (int, float)) or interval <= 0:
+        interval = 60
+
     context = []
     messages = await db.get_messages("smart")
     for message in messages:
+        tool_calls = None
+        tool_call_id = None
+        if message[3]:
+            saved_calls = json.loads(message[3])
+            if message[0] == "tool":
+                tool_call_id = saved_calls["tool_call_id"]
+            else:
+                tool_calls = []
+                for call in saved_calls:
+                    tool_calls.append(model.ToolCall(
+                        id=call.get("id"),
+                        name=call.get("name", ""),
+                        arguments=call.get("arguments", {}),
+                    ))
         context.append(
             model.Choice(
                 role=message[0],
                 content=message[1],
                 reasoning_content=message[2],
-                tool_calls=message[3],
-                finish_reason=message[4]
+                tool_calls=tool_calls,
+                finish_reason=message[4],
+                tool_call_id=tool_call_id,
             )
         )
 
     while True:
         wait_time = 2
         response = None
-        async for _ in range(config.get_config().get("max_retries", 10)):
+        for _ in range((await config.get_config()).get("max_retries", 10)):
             try:
                 response = await llm.request(ModelType.smart, context)
                 break
@@ -48,23 +68,21 @@ async def smart_loop():
 
         choice = response.choices[0]
         context.append(choice)
-        await db.insert_message("smart", choice.role, choice.content or "", None, choice.finish_reason, choice.reasoning_content)
+        await db.insert_message("smart", choice.role, choice.content or "", json.dumps([call.__dict__ for call in choice.tool_calls]) if choice.tool_calls else None, choice.finish_reason, choice.reasoning_content)
         if choice.finish_reason == "tool_calls":
-            async for tool_call in choice.tool_calls:
-                # Tool calls
-                logging.info(f"🔧Tool call: {tool_call.name}. Args: {json.dumps(tool_call.arguments)[:50]}...")
+            for tool_call in choice.tool_calls or []:
+                logging.info(f"🔧Tool call: {tool_call.name}. Args: {json.dumps(tool_call.arguments, ensure_ascii=False)[:200]}...")
                 result = await tools.execute_tool(tool_call.name, tool_call.arguments)
-                context.append(
-                    model.Choice(
-                        role="tool",
-                        content=result,
-                        tool_calls=[model.ToolCall(id=tool_call.id, name=tool_call.name, arguments=tool_call.arguments)],
-                        finish_reason="tool_calls"
-                    )
-                )
+                context.append(model.Choice(
+                    role="tool",
+                    content=str(result),
+                    tool_call_id=tool_call.id,
+                ))
+                await db.insert_message("smart", "tool", str(result), json.dumps({"tool_call_id": tool_call.id}), "")
             continue
         elif choice.finish_reason == "stop":
-            logging.info(f"Smart said: {choice.content}")
+            logging.info(f"Smart said: {(choice.content or '') + (choice.reasoning_content or '')}")
+            await asyncio.sleep(interval)
         else:
             logging.warning(f"Smart model finished with unexpected finish_reason: {choice.finish_reason}. PLEASE CHECK!")
             await asyncio.sleep(5)
@@ -76,19 +94,34 @@ async def agent_loop(input: str) -> Tuple[bool, str]:
         logging.error(f"Failed to backup current version of TuringVM: {ex}")
         logging.error("TO PROTECT SYSTEM SAFETY, AGENT LOOP WILL NOT START. PLEASE CHECK THE LOGS FOR MORE DETAILS.")
         logging.error("\"Smart\" model can use `ignore_danger` argument to ignore this error and continue, let me ask it...")
-        return (False, ex+prompt.get_prompt("template", "backup_failed"))
+        return (False, ex + await prompt.get_prompt("template", "backup_failed"))
     
     logging.info(f"Starting agent loop...")
     context = []
     messages = await db.get_messages("agent")
     for message in messages:
+        tool_calls = None
+        tool_call_id = None
+        if message[3]:
+            saved_calls = json.loads(message[3])
+            if message[0] == "tool":
+                tool_call_id = saved_calls["tool_call_id"]
+            else:
+                tool_calls = []
+                for call in saved_calls:
+                    tool_calls.append(model.ToolCall(
+                        id=call.get("id"),
+                        name=call.get("name", ""),
+                        arguments=call.get("arguments", {}),
+                    ))
         context.append(
             model.Choice(
                 role=message[0],
                 content=message[1],
                 reasoning_content=message[2],
-                tool_calls=message[3],
-                finish_reason=message[4]
+                tool_calls=tool_calls,
+                finish_reason=message[4],
+                tool_call_id=tool_call_id,
             )
         )
     context.append(
@@ -98,10 +131,10 @@ async def agent_loop(input: str) -> Tuple[bool, str]:
         )
     )
 
-    async for round in range(config.get_config().get("agent_model", {}).get("max_loop_rounds", 50)):
+    for round in range((await config.get_config()).get("agent_model", {}).get("max_loop_rounds", 50)):
         wait_time = 2
         response = None
-        async for _ in range(config.get_config().get("max_retries", 10)):
+        for _ in range((await config.get_config()).get("max_retries", 10)):
             try:
                 response = await llm.request(ModelType.agent, context)
                 break
@@ -116,20 +149,17 @@ async def agent_loop(input: str) -> Tuple[bool, str]:
 
         choice = response.choices[0]
         context.append(choice)
-        await db.insert_message("agent", choice.role, choice.content or "", None, choice.finish_reason, choice.reasoning_content)
+        await db.insert_message("agent", choice.role, choice.content or "", json.dumps([call.__dict__ for call in choice.tool_calls]) if choice.tool_calls else None, choice.finish_reason, choice.reasoning_content)
         if choice.finish_reason == "tool_calls":
-            async for tool_call in choice.tool_calls:
-                # Tool calls
-                logging.info(f"🔧Tool call: {tool_call.name}. Args: {json.dumps(tool_call.arguments)[:50]}...")
+            for tool_call in choice.tool_calls or []:
+                logging.info(f"🔧Tool call: {tool_call.name}. Args: {json.dumps(tool_call.arguments, ensure_ascii=False)[:200]}...")
                 result = await tools.execute_tool(tool_call.name, tool_call.arguments)
-                context.append(
-                    model.Choice(
-                        role="tool",
-                        content=result,
-                        tool_calls=[model.ToolCall(id=tool_call.id, name=tool_call.name, arguments=tool_call.arguments)],
-                        finish_reason="tool_calls"
-                    )
-                )
+                context.append(model.Choice(
+                    role="tool",
+                    content=str(result),
+                    tool_call_id=tool_call.id,
+                ))
+                await db.insert_message("agent", "tool", str(result), json.dumps({"tool_call_id": tool_call.id}), "")
             continue
         elif choice.finish_reason == "stop":
             logging.info(f"Agent model finished with content. Returning result to \"Smart\" model...")

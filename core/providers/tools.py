@@ -2,6 +2,7 @@ import aiofiles
 import asyncio
 import os
 import sys
+import locale
 import inspect
 import zipfile
 from pathlib import Path
@@ -9,6 +10,9 @@ import logging
 from typing import Tuple
 from ..enum import ModelType
 from ..exception import ToolCallingError
+
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
 async def execute_tool(tool_name: str, arguments: dict):
@@ -20,6 +24,9 @@ async def execute_tool(tool_name: str, arguments: dict):
         func = globals().get(tool_name)
         if not func or not inspect.iscoroutinefunction(func):
             raise ToolCallingError(f"Tool \"{tool_name}\" is not available or not a coroutine function.")
+
+        if "parameters" in arguments and isinstance(arguments["parameters"], dict):
+            arguments = arguments["parameters"]
 
         # Call the function with the provided arguments
         result = await func(**arguments)
@@ -150,7 +157,7 @@ async def write_todo(content: str):
     Overwrites the prompt/todo.md file with the given content.
     """
     try:
-        async with aiofiles.open("../prompt/todo.md", mode="w", encoding="utf-8") as f:
+        async with aiofiles.open(PROJECT_ROOT / "prompt" / "todo.md", mode="w", encoding="utf-8") as f:
             await f.write(content)
     except Exception as ex:
         raise ToolCallingError(f"Failed to call \"write_todo\" tool: {ex}")
@@ -160,7 +167,7 @@ async def read_todo() -> str:
     Reads the content of the prompt/todo.md file.
     """
     try:
-        async with aiofiles.open("../prompt/todo.md", mode="r", encoding="utf-8") as f:
+        async with aiofiles.open(PROJECT_ROOT / "prompt" / "todo.md", mode="r", encoding="utf-8") as f:
             content = await f.read()
         return content
     except Exception as ex:
@@ -194,10 +201,27 @@ async def bash(command: str) -> Tuple[int, str]:
         )
         stdout, stderr = await process.communicate()
         if process.returncode != 0:
-            return (process.returncode, stderr.decode().strip())
-        return (process.returncode, stdout.decode().strip())
+            return (process.returncode, stderr.decode(locale.getpreferredencoding(False), errors="replace").strip())
+        return (process.returncode, stdout.decode(locale.getpreferredencoding(False), errors="replace").strip())
     except Exception as ex:
         raise ToolCallingError(f"Failed to call \"bash\" tool: {ex}")
+
+async def restore_backup() -> Tuple[bool, str]:
+    try:
+        backup_path = PROJECT_ROOT / "backup" / "turingvm_backup.zip"
+        if not backup_path.is_file():
+            return (False, "Backup file not found")
+
+        def _restore_zip_sync():
+            with zipfile.ZipFile(backup_path, "r") as zf:
+                zf.extractall(PROJECT_ROOT)
+
+        await asyncio.to_thread(_restore_zip_sync)
+        return (True, "Backup restored successfully")
+    except Exception as ex:
+        logging.error(f"Failed to restore backup: {ex}")
+        return (False, str(ex))
+
 
 async def backup() -> Tuple[bool, str]:
     try:
@@ -212,7 +236,7 @@ async def backup() -> Tuple[bool, str]:
                     if file_path.resolve() == out.resolve():
                         # 避免把正在生成的目标 zip 打包进自己（当 output_zip 在 source_dir 内时）
                         continue
-                    if file_path.name in ["__pycache__", ".venv"]:
+                    if ".venv" in file_path.parts or "__pycache__" in file_path.parts:
                         # 不打包无用文件夹
                         continue
                     zf.write(file_path, arcname=file_path.relative_to(root))

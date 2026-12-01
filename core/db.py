@@ -6,10 +6,11 @@ LastEditTime: 2026-12-01 12:41:15
 FilePath: \TuringVM\core\db.py
 '''
 import sqlite3
+from pathlib import Path
 from .providers import model
 
 
-conn = sqlite3.connect("../turingvm.db")
+conn = sqlite3.connect(Path(__file__).resolve().parent.parent / "turingvm.db")
 c = conn.cursor()
 
 async def init_table():
@@ -57,7 +58,7 @@ async def get_messages(model: str, limit: int = 10):
     c.execute(f'''
         SELECT role, content, reasoning_content, tool_calls, finish_reason, timestamp
         FROM {model}_messages
-        ORDER BY timestamp DESC
+        ORDER BY timestamp ASC
         LIMIT ?
     ''', (limit,))
     return c.fetchall()

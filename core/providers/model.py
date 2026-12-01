@@ -16,6 +16,7 @@ class Choice:
     tool_calls: list[ToolCall]|None = None
     finish_reason: FinishReason = ""
     reasoning_content: str|None = None
+    tool_call_id: str|None = None
 
 @dataclass
 class Response:

@@ -6,8 +6,10 @@ LastEditTime: 2026-12-01 14:28:51
 FilePath: \TuringVM\core\providers\openai.py
 '''
 import httpx
+import json
 from . import base, tools, model
 from ..enum import ModelType
+from ..exception import APIError
 
 
 client = httpx.AsyncClient(timeout=120, headers={"Content-Type": "application/json"})
@@ -18,18 +20,38 @@ def chat_parse(response: dict) -> model.Response:
     Parses the ChatCompletion response to a Response object.
     """
     choices = []
-    for choice in response.get("choices", []):
+    for item in response.get("choices", []):
+        message = item.get("message", {})
         tool_calls = []
-        for tool_call in choice.get("tool_calls", []):
-            tool_calls.append(model.ToolCall(id=tool_call.get("id"), name=tool_call["name"], arguments=tool_call["arguments"]))
+        for tool_call in message.get("tool_calls", []):
+            function = tool_call.get("function", {})
+            arguments = function.get("arguments", {})
+            if isinstance(arguments, str):
+                try:
+                    arguments = json.loads(arguments)
+                except json.JSONDecodeError as ex:
+                    raise ValueError(f"Invalid JSON arguments for tool call {tool_call.get('id')}: {ex}") from ex
+            if not isinstance(arguments, dict):
+                raise ValueError(f"Tool call {tool_call.get('id')} arguments must be a JSON object")
+            tool_calls.append(model.ToolCall(
+                id=tool_call.get("id"),
+                name=function.get("name", ""),
+                arguments=arguments,
+            ))
+        content = message.get("content")
+        if not content:
+            content = message.get("text")
+        if not content:
+            content = message.get("reasoning_content")
+
         choices.append(model.Choice(
-            role=choice["role"],
-            content=choice.get("content"),
-            tool_calls=tool_calls,
-            finish_reason=choice.get("finish_reason", "stop"),
-            reasoning_content=choice.get("reasoning_content")
+            role=message.get("role", "assistant"),
+            content=content,
+            tool_calls=tool_calls or None,
+            finish_reason="tool_calls" if tool_calls else item.get("finish_reason", "stop"),
+            reasoning_content=message.get("reasoning_content"),
         ))
-    return model.Response(id=response["id"], choices=choices, cache_id=response.get("prompt_cache_key", ""))
+    return model.Response(id=response.get("id", ""), choices=choices, cache_id=response.get("prompt_cache_key", ""))
 
 async def chat_completion(model: ModelType, context: list[model.Choice], prompt_cache_key: str = "") -> dict:
     global client
@@ -38,15 +60,33 @@ async def chat_completion(model: ModelType, context: list[model.Choice], prompt_
         api_config = await base.get_api_config(model)
         messages = []
         for choice in context:
-            messages.append({
-                "role": choice.role,
-                "content": choice.content
-            })
+            if isinstance(choice, dict):
+                messages.append(choice)
+                continue
+
+            if choice.role == "tool":
+                messages.append({
+                    "role": "tool",
+                    "tool_call_id": choice.tool_call_id,
+                    "content": choice.content or "",
+                })
+                continue
+
+            message = {"role": choice.role, "content": choice.content}
             if choice.reasoning_content:
-                messages[-1]["reasoning_content"] = choice.reasoning_content
-        if context[-1].finish_reason == "tool_calls":
-            # If the last choice is a tool call result, we need to include the tool call id
-            messages[-1]["tool_call_id"] = context[-1].tool_calls[0].id if context[-1].tool_calls else None
+                message["reasoning_content"] = choice.reasoning_content
+            if choice.tool_calls:
+                message["tool_calls"] = []
+                for call in choice.tool_calls:
+                    message["tool_calls"].append({
+                        "id": call.id,
+                        "type": "function",
+                        "function": {
+                            "name": call.name,
+                            "arguments": json.dumps(call.arguments, ensure_ascii=False),
+                        },
+                    })
+            messages.append(message)
 
         response = await client.post(
             f"{api_config['base_url']}/v1/chat/completions",
@@ -65,5 +105,17 @@ async def chat_completion(model: ModelType, context: list[model.Choice], prompt_
         response.raise_for_status()
         return response.json()
     except httpx.RequestError as ex:
-        raise Exception(f"An error occurred while requesting provider {api_config['base_url']}.{ex}")
+        error_message = str(ex)
+        if not error_message:
+            error_response = getattr(ex, "response", None)
+            if error_response is not None:
+                error_message = error_response.text
+            else:
+                error_message = repr(ex)
+        raise APIError(f"{api_config['provider_id']}: {error_message}")
+    except httpx.HTTPStatusError as ex:
+        error_message = ex.response.text
+        if not error_message:
+            error_message = repr(ex.response.json())
+        raise APIError(f"{api_config['provider_id']}: HTTP {ex.response.status_code}: {error_message}")
         
