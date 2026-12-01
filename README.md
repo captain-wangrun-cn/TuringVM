@@ -3,7 +3,7 @@ TuringVM是一个项目，让llm自主探索，成长，互动等
 
 ---
 ## 安装
-要求
+要求 Python≥3.10
 #### Windows
 ```
 install.bat
