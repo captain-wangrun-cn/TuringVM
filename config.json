@@ -1,0 +1,36 @@
+{
+  "logging_level": "INFO",
+  "max_retries": 10,
+  "providers": [
+    {
+      "id": "openai-1",
+      "type": "openai-chat",
+      "base_url": "https://api.openai.com/v1",
+      "api_key": "YOUR_OPENAI_API_KEY",
+      "models": {
+        "text-davinci-003": {
+          "context_window": 4096,
+          "max_output_tokens": 2048,
+          "multimodal": [
+            "text",
+            "image",
+            "audio",
+            "video"
+          ]
+        }
+      }
+    }
+  ],
+  "smart_model": {
+    "provider_id": "openai-1",
+    "model_name": "text-davinci-003",
+    "temperature": 1.15,
+    "top_p": 1.0,
+  },
+  "agent_model": {
+    "provider_id": "openai-1",
+    "model_name": "text-davinci-003",
+    "temperature": 1.15,
+    "max_loop_rounds": 50,
+  }
+}
