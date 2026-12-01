@@ -13,6 +13,7 @@ from typing import Tuple
 from .enum import ModelType
 from .providers import base as llm
 from .providers import model, tools
+from datetime import datetime
 
 async def smart_loop():
     logging.info(f"Starting smart loop...")
@@ -50,6 +51,11 @@ async def smart_loop():
             )
         )
 
+    wakeup_prompt = await prompt.get_prompt("template", "wakeup")
+    wakeup_prompt = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n{wakeup_prompt}"
+    context.append(model.Choice(role="user", content=wakeup_prompt))
+    await db.insert_message("smart", "user", wakeup_prompt, "")
+
     while True:
         wait_time = 2
         response = None
@@ -83,6 +89,10 @@ async def smart_loop():
         elif choice.finish_reason == "stop":
             logging.info(f"Smart said: {(choice.content or '') + (choice.reasoning_content or '')}")
             await asyncio.sleep(interval)
+            wakeup_prompt = await prompt.get_prompt("template", "wakeup")
+            wakeup_prompt = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n{wakeup_prompt}"
+            context.append(model.Choice(role="user", content=wakeup_prompt))
+            await db.insert_message("smart", "user", wakeup_prompt, "")
         else:
             logging.warning(f"Smart model finished with unexpected finish_reason: {choice.finish_reason}. PLEASE CHECK!")
             await asyncio.sleep(5)
@@ -94,7 +104,7 @@ async def agent_loop(input: str) -> Tuple[bool, str]:
         logging.error(f"Failed to backup current version of TuringVM: {ex}")
         logging.error("TO PROTECT SYSTEM SAFETY, AGENT LOOP WILL NOT START. PLEASE CHECK THE LOGS FOR MORE DETAILS.")
         logging.error("\"Smart\" model can use `ignore_danger` argument to ignore this error and continue, let me ask it...")
-        return (False, ex + await prompt.get_prompt("template", "backup_failed"))
+        return (False, ex + "\n" + await prompt.get_prompt("template", "backup_failed"))
     
     logging.info(f"Starting agent loop...")
     context = []

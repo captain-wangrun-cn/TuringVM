@@ -48,6 +48,7 @@ async def main():
         logging.info("Starting TuringVM...")
 
         # 检查初始化，是否interval是否配置
+        await db.init_table()
         config_data = await config.get_config()
         interval = config_data.get("interval", "")
         if not interval:
@@ -88,7 +89,6 @@ async def main():
                 await tools.restart(ensure=True)
         else:
             # 启动
-            await db.insert_message("smart", "user", await prompt.get_prompt("template", "init"), "")
             await loop.smart_loop()
 
     except Exception as ex:
