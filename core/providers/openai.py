@@ -6,10 +6,7 @@ LastEditTime: 2026-12-01 14:28:51
 FilePath: \TuringVM\core\providers\openai.py
 '''
 import httpx
-import base
-import config
-import tools
-import model
+from . import base, tools, model
 from ..enum import ModelType
 
 

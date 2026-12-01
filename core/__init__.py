@@ -21,15 +21,10 @@ FilePath: \TuringVM\core\__init__.py
 '''
 import logging
 import asyncio
-import config
-import prompt
-import db
-import loop
-import context_manager as cm
-from .providers import base as llm
-from .providers import tools
+from . import config, prompt, db, loop
+from . import context_manager as cm
+from .providers import base as llm, tools, model
 from .enum import ModelType
-from providers import model
 
 
 async def main():

@@ -6,7 +6,7 @@ LastEditTime: 2026-12-01 12:17:58
 FilePath: \TuringVM\core\providers\base.py
 '''
 import logging
-import config
+from .. import config
 from ..exception import ProviderConfigError
 from ..enum import ModelType
 from . import openai, model

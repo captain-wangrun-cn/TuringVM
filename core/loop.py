@@ -8,9 +8,7 @@ FilePath: \TuringVM\core\loop.py
 import asyncio
 import json
 import logging
-import config
-import db
-import prompt
+from . import config, db, prompt
 from typing import Tuple
 from .enum import ModelType
 from .providers import base as llm
