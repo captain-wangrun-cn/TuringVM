@@ -88,18 +88,22 @@ async def chat_completion(model: ModelType, context: list[model.Choice], prompt_
                     })
             messages.append(message)
 
+        payload = {
+            "model": api_config['model'],
+            "messages": messages,
+            "tools": tools.get_tool_list(model),
+            "max_tokens": api_config['max_output_tokens'],
+            "temperature": api_config['temperature'],
+            "top_p": api_config['top_p'],
+            "prompt_cache_key": prompt_cache_key
+        }
+        if api_config.get("effort"):
+            payload["reasoning_effort"] = api_config["effort"]
+
         response = await client.post(
             f"{api_config['base_url']}/v1/chat/completions",
             headers={"Authorization": f"Bearer {api_config['api_key']}"},
-            json={
-                "model": api_config['model'],
-                "messages": messages,
-                "tools": tools.get_tool_list(model),
-                "max_tokens": api_config['max_output_tokens'],
-                "temperature": api_config['temperature'],
-                "top_p": api_config['top_p'],
-                "prompt_cache_key": prompt_cache_key
-            }
+            json=payload
         )
 
         response.raise_for_status()

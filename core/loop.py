@@ -15,17 +15,20 @@ from .providers import base as llm
 from .providers import model, tools
 from datetime import datetime
 
-async def smart_loop():
-    logging.info(f"Starting smart loop...")
+_agent_loop_count = 0
 
-    config_data = await config.get_config()
-    interval = config_data.get("interval", 60)
-    if not isinstance(interval, (int, float)) or interval <= 0:
-        interval = 60
 
+def is_agent_loop_running() -> bool:
+    return _agent_loop_count > 0
+
+
+async def _load_history(model_name: str) -> list[model.Choice]:
+    """Load non-system conversation history from the database."""
     context = []
-    messages = await db.get_messages("smart")
+    messages = await db.get_messages(model_name)
     for message in messages:
+        if message[0] == "system":
+            continue
         tool_calls = None
         tool_call_id = None
         if message[3]:
@@ -50,6 +53,18 @@ async def smart_loop():
                 tool_call_id=tool_call_id,
             )
         )
+    return context
+
+
+async def smart_loop():
+    logging.info(f"Starting smart loop...")
+
+    config_data = await config.get_config()
+    interval = config_data.get("interval", 60)
+    if not isinstance(interval, (int, float)) or interval <= 0:
+        interval = 60
+
+    context = await _load_history("smart")
 
     wakeup_prompt = await prompt.get_prompt("template", "wakeup")
     wakeup_prompt = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n{wakeup_prompt}"
@@ -57,11 +72,13 @@ async def smart_loop():
     await db.insert_message("smart", "user", wakeup_prompt, "")
 
     while True:
+        system_prompt = await prompt.get_system_prompt("smart")
+        request_context = [model.Choice(role="system", content=system_prompt), *context]
         wait_time = 2
         response = None
         for _ in range((await config.get_config()).get("max_retries", 10)):
             try:
-                response = await llm.request(ModelType.smart, context)
+                response = await llm.request(ModelType.smart, request_context)
                 break
             except Exception as ex:
                 logging.error(f"Error in smart_loop: {ex}.")
@@ -88,7 +105,12 @@ async def smart_loop():
             continue
         elif choice.finish_reason == "stop":
             logging.info(f"Smart said: {(choice.content or '') + (choice.reasoning_content or '')}")
-            await asyncio.sleep(interval)
+            while True:
+                await asyncio.sleep(interval)
+                if is_agent_loop_running():
+                    logging.info("Agent model is currently looping, ignoring smart interval trigger.")
+                    continue
+                break
             wakeup_prompt = await prompt.get_prompt("template", "wakeup")
             wakeup_prompt = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n{wakeup_prompt}"
             context.append(model.Choice(role="user", content=wakeup_prompt))
@@ -98,6 +120,15 @@ async def smart_loop():
             await asyncio.sleep(5)
 
 async def agent_loop(input: str) -> Tuple[bool, str]:
+    global _agent_loop_count
+    _agent_loop_count += 1
+    try:
+        return await _agent_loop_impl(input)
+    finally:
+        _agent_loop_count -= 1
+
+
+async def _agent_loop_impl(input: str) -> Tuple[bool, str]:
     # 开始之前，先手动备份一次源码
     result, ex = await tools.backup()
     if not result:
@@ -107,33 +138,7 @@ async def agent_loop(input: str) -> Tuple[bool, str]:
         return (False, ex + "\n" + await prompt.get_prompt("template", "backup_failed"))
     
     logging.info(f"Starting agent loop...")
-    context = []
-    messages = await db.get_messages("agent")
-    for message in messages:
-        tool_calls = None
-        tool_call_id = None
-        if message[3]:
-            saved_calls = json.loads(message[3])
-            if message[0] == "tool":
-                tool_call_id = saved_calls["tool_call_id"]
-            else:
-                tool_calls = []
-                for call in saved_calls:
-                    tool_calls.append(model.ToolCall(
-                        id=call.get("id"),
-                        name=call.get("name", ""),
-                        arguments=call.get("arguments", {}),
-                    ))
-        context.append(
-            model.Choice(
-                role=message[0],
-                content=message[1],
-                reasoning_content=message[2],
-                tool_calls=tool_calls,
-                finish_reason=message[4],
-                tool_call_id=tool_call_id,
-            )
-        )
+    context = await _load_history("agent")
     context.append(
         model.Choice(
             role="user",
@@ -142,11 +147,13 @@ async def agent_loop(input: str) -> Tuple[bool, str]:
     )
 
     for round in range((await config.get_config()).get("agent_model", {}).get("max_loop_rounds", 50)):
+        system_prompt = await prompt.get_system_prompt("agent")
+        request_context = [model.Choice(role="system", content=system_prompt), *context]
         wait_time = 2
         response = None
         for _ in range((await config.get_config()).get("max_retries", 10)):
             try:
-                response = await llm.request(ModelType.agent, context)
+                response = await llm.request(ModelType.agent, request_context)
                 break
             except Exception as ex:
                 logging.error(f"Error in agent_loop: {ex}.")

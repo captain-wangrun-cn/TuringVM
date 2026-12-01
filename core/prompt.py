@@ -14,3 +14,12 @@ async def get_prompt(type: Literal["prompt", "template"], name: str) -> str:
     async with aiofiles.open(prompt_path, mode="r", encoding="utf-8") as f:
         content = await f.read()
     return content
+
+
+async def get_system_prompt(model_name: Literal["smart", "agent"]) -> str:
+    """
+    Dynamically load the system prompt from prompt/<model_name>.md and prompt/soul.md.
+    """
+    main_prompt = await get_prompt("prompt", model_name)
+    soul_prompt = await get_prompt("prompt", "soul")
+    return "\n".join(part for part in (main_prompt, soul_prompt) if part)

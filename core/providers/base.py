@@ -34,6 +34,7 @@ async def get_api_config(model: ModelType) -> dict:
                 "max_output_tokens": int,
                 "temperature": float,
                 "top_p": float,
+                "effort": str | None,
             }
     """
     config_content = await config.get_config()
@@ -55,6 +56,7 @@ async def get_api_config(model: ModelType) -> dict:
                 "max_output_tokens": model_config.get("max_output_tokens", model_info.get("max_output_tokens")),
                 "temperature": model_config.get("temperature"),
                 "top_p": model_config.get("top_p"),
+                "effort": model_config.get("effort", model_info.get("effort")),
             }
 
     logging.error(f"Provider config for model {model.value} not found.")

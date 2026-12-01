@@ -56,7 +56,7 @@ async def main():
             await db.init_table()
             logging.info("Interval not configured. Requesting model \"Smart\" to determine...")
             messages = await cm.new_message(
-                await prompt.get_prompt("prompt", "smart"),
+                await prompt.get_system_prompt("smart"),
                 await prompt.get_prompt("template", "set_interval"),
             )
             response = await llm.request(ModelType.smart, messages)
@@ -66,7 +66,6 @@ async def main():
                 interval = int(content)
                 logging.info(f"Model \"Smart\" determined interval: {interval}")
                 await config.write_config("interval", interval)
-                await db.insert_message("smart", "system", await prompt.get_prompt("prompt", "smart"), "")
                 await db.insert_message("smart", "user", await prompt.get_prompt("template", "set_interval"), "")
                 await db.insert_message("smart", "assistant", content, "")
                 await db.insert_message("smart", "user", await prompt.get_prompt("template", "init"), "")
@@ -74,10 +73,8 @@ async def main():
             else:
                 logging.info(f"Model \"Smart\" decided to customize the rule.")
 
-                await db.insert_message("smart", "system", f'{await prompt.get_prompt("prompt", "smart")}\n{await prompt.get_prompt("prompt", "soul")}', "")
                 await db.insert_message("smart", "user", "assistant已选择自定义唤醒规则", "")
                 await db.insert_message("smart", "assistant", content, "")
-                await db.insert_message("agent", "system", f'{await prompt.get_prompt("prompt", "agent")}\n{await prompt.get_prompt("prompt", "soul")}', "")
                 await db.insert_message("agent", "user", content, "")
 
                 result, content = await loop.agent_loop()
