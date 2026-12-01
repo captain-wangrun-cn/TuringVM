@@ -2,7 +2,7 @@
 Author: WR(captain-wangrun-cn)
 Date: 2026-12-01 01:19:37
 LastEditors: WR(captain-wangrun-cn)
-LastEditTime: 2026-12-01 15:53:08
+LastEditTime: 2026-12-01 17:45:22
 FilePath: \TuringVM\core\__init__.py
 '''
 '''
@@ -81,6 +81,7 @@ async def main():
                 await tools.restart(ensure=True)
         else:
             # 启动
+            await db.insert_message("smart", "user", prompt.get_prompt("template", "init"), "")
             await loop.smart_loop()
 
     except Exception as ex:
