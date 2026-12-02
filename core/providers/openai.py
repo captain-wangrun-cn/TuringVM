@@ -40,7 +40,7 @@ async def _collect_stream(response: httpx.Response, provider_id: str) -> dict:
         response_id = chunk.get("id") or response_id
         cache_key = chunk.get("prompt_cache_key") or cache_key
 
-        for pos, item in enumerate(chunk.get("choices", [])):
+        for pos, item in enumerate(chunk.get("choices") or []):
             idx = item.get("index", pos)
             state = choices_map.setdefault(
                 idx,
@@ -68,7 +68,7 @@ async def _collect_stream(response: httpx.Response, provider_id: str) -> dict:
             if item.get("finish_reason"):
                 state["finish_reason"] = item["finish_reason"]
 
-            for tc_pos, tc in enumerate(delta.get("tool_calls", [])):
+            for tc_pos, tc in enumerate(delta.get("tool_calls") or []):
                 tc_idx = tc.get("index", tc_pos)
                 call = state["tool_calls"].setdefault(
                     tc_idx,
@@ -120,10 +120,10 @@ def chat_parse(response: dict) -> model.Response:
     Parses the ChatCompletion response to a Response object.
     """
     choices = []
-    for item in response.get("choices", []):
-        message = item.get("message", {})
+    for item in response.get("choices") or []:
+        message = item.get("message") or {}
         tool_calls = []
-        for tool_call in message.get("tool_calls", []):
+        for tool_call in message.get("tool_calls") or []:
             function = tool_call.get("function", {})
             arguments = function.get("arguments", {})
             if isinstance(arguments, str):
@@ -140,9 +140,9 @@ def chat_parse(response: dict) -> model.Response:
             ))
         content = message.get("content")
         if not content:
-            content = message.get("text")
-        if not content:
-            content = message.get("reasoning_content")
+            content = message.get("text") or content
+        if not content and not tool_calls:
+            content = message.get("reasoning_content") or content
 
         choices.append(model.Choice(
             role=message.get("role", "assistant"),

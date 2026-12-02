@@ -56,7 +56,7 @@ async def run():
             f"系统崩溃后已自动恢复备份并重启。错误信息：{ex}",
             "",
         )
-        os.execv(sys.executable, [sys.executable] + sys.argv)
+        await tools.perform_restart()
 
 
 def main():

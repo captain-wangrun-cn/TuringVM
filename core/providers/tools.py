@@ -1,6 +1,7 @@
 import aiofiles
 import asyncio
 import os
+import subprocess
 import sys
 import locale
 import inspect
@@ -13,6 +14,18 @@ from ..exception import APIError, ToolCallingError
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_restart_requested = False
+
+
+def is_restart_requested() -> bool:
+    return _restart_requested
+
+
+def consume_restart_request() -> bool:
+    global _restart_requested
+    requested = _restart_requested
+    _restart_requested = False
+    return requested
 
 
 async def execute_tool(tool_name: str, arguments: dict):
@@ -236,38 +249,86 @@ async def restore_backup() -> Tuple[bool, str]:
 
 async def backup() -> Tuple[bool, str]:
     try:
-        def _create_zip_sync(source_dir: str, output_zip: str) -> Path:
-            root = Path(source_dir)
-            out = Path(output_zip)
-            out.parent.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(out, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for file_path in root.rglob("*"):
+        excluded_dirs = {".venv", "venv", "__pycache__", ".git", "logs", "backup"}
+        excluded_files = {"turingvm.db", "turingvm.db-wal", "turingvm.db-shm", "turingvm.db-journal"}
+
+        def _create_zip_sync(source_dir: Path, output_zip: Path) -> Path:
+            output_zip.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(output_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+                for file_path in source_dir.rglob("*"):
                     if not file_path.is_file():
                         continue
-                    if file_path.resolve() == out.resolve():
-                        # 避免把正在生成的目标 zip 打包进自己（当 output_zip 在 source_dir 内时）
+                    rel_parts = file_path.relative_to(source_dir).parts
+                    if any(part in excluded_dirs for part in rel_parts):
                         continue
-                    if ".venv" in file_path.parts or "__pycache__" in file_path.parts:
-                        # 不打包无用文件夹
+                    if file_path.name in excluded_files:
                         continue
-                    zf.write(file_path, arcname=file_path.relative_to(root))
-            return out
+                    zf.write(file_path, arcname=file_path.relative_to(source_dir))
+            return output_zip
 
-        # 备份当前版本
+        # 备份当前版本源码与配置（排除日志、数据库与虚拟环境，避免恢复时占用冲突或回滚记录）
         logging.info("Backuping current version of TuringVM...")
-        await asyncio.to_thread(_create_zip_sync, source_dir=".", output_zip="./backup/turingvm_backup.zip")
+        backup_path = PROJECT_ROOT / "backup" / "turingvm_backup.zip"
+        await asyncio.to_thread(_create_zip_sync, PROJECT_ROOT, backup_path)
         return (True, "Backup completed successfully")
     except Exception as ex:
         logging.error(f"Failed to backup current version of TuringVM: {ex}")
         return (False, f"{ex}")
 
-async def restart(ensure: bool):
-    if not ensure:
-        logging.info("Wanted to restart, but seems like didn't make up it's mind. Skip.")
-        return
+async def _cleanup_before_restart() -> None:
+    """重启前释放 HTTP 客户端、数据库连接与日志句柄，避免 Windows 文件锁冲突。"""
+    try:
+        from . import openai
+        await openai.client.aclose()
+    except Exception:
+        pass
 
+    try:
+        from .. import db
+        if getattr(db, "conn", None) is not None:
+            db.conn.close()
+    except Exception:
+        pass
+
+    logging.shutdown()
+
+
+async def perform_restart() -> None:
     logging.warning("Restarting...")
     await asyncio.sleep(1)
     logging.info("In case I don't see you, good afternoon, good evening and good night.")
-    os.execv(sys.executable, [sys.executable] + sys.argv)
+    await _cleanup_before_restart()
+
+    script = str(Path(sys.argv[0]).resolve()) if sys.argv and sys.argv[0] else str(PROJECT_ROOT / "main.py")
+    cmd = [sys.executable, script, *sys.argv[1:]]
+
+    if os.name == "nt":
+        # Windows 下 os.execv 不处理含空格路径且行为异常，改用 Popen 启动新进程后退出当前进程
+        subprocess.Popen(cmd, cwd=str(PROJECT_ROOT))
+        sys.exit(0)
+
+    os.chdir(PROJECT_ROOT)
+    os.execv(sys.executable, cmd)
+
+
+async def restart(ensure: bool) -> str:
+    global _restart_requested
+
+    if isinstance(ensure, str):
+        ensure = ensure.strip().lower() in ("true", "1", "yes")
+
+    if not ensure:
+        logging.info("Wanted to restart, but seems like didn't make up it's mind. Skip.")
+        return "已跳过重启（ensure 为 False）。"
+
+    from ..loop import is_agent_loop_running, is_smart_loop_running
+
+    if is_agent_loop_running() or is_smart_loop_running():
+        # 延迟到当前轮工具调用全部写入数据库后再重启，避免留下未闭合的 tool_calls
+        _restart_requested = True
+        logging.warning("Restart requested. Waiting for current tool calls to finish...")
+        return "已安排系统重启，将在保存当前工具调用结果后立即执行。"
+
+    await perform_restart()
+    return "正在重启..."
 

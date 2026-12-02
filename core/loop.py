@@ -17,10 +17,15 @@ from datetime import datetime
 
 _agent_loop_count = 0
 _agent_interrupted = False
+_smart_loop_running = False
 
 
 def is_agent_loop_running() -> bool:
     return _agent_loop_count > 0
+
+
+def is_smart_loop_running() -> bool:
+    return _smart_loop_running
 
 
 def was_agent_interrupted() -> bool:
@@ -74,10 +79,53 @@ async def _load_history(model_name: str) -> list[model.Choice]:
                 tool_call_id=tool_call_id,
             )
         )
-    return context
+    return _repair_tool_history(context)
+
+
+def _repair_tool_history(context: list[model.Choice]) -> list[model.Choice]:
+    """确保历史消息中的 tool_calls 与 tool 响应成对闭合，并剔除窗口截断导致的孤立 tool 消息。"""
+    repaired: list[model.Choice] = []
+    pending_ids: list[str] = []
+
+    def _flush_missing_tools() -> None:
+        for call_id in pending_ids:
+            repaired.append(model.Choice(
+                role="tool",
+                content="工具调用因系统中断或异常未完成。",
+                tool_call_id=call_id,
+            ))
+        pending_ids.clear()
+
+    for choice in context:
+        if choice.role == "tool":
+            if choice.tool_call_id and choice.tool_call_id in pending_ids:
+                pending_ids.remove(choice.tool_call_id)
+                repaired.append(choice)
+            continue
+
+        if pending_ids:
+            _flush_missing_tools()
+
+        repaired.append(choice)
+        if choice.role == "assistant" and choice.tool_calls:
+            pending_ids = [call.id for call in choice.tool_calls if call.id]
+
+    if pending_ids:
+        _flush_missing_tools()
+
+    return repaired
 
 
 async def smart_loop():
+    global _smart_loop_running
+    _smart_loop_running = True
+    try:
+        await _smart_loop_impl()
+    finally:
+        _smart_loop_running = False
+
+
+async def _smart_loop_impl():
     logging.info(f"Starting smart loop...")
 
     config_data = await config.get_config()
@@ -90,7 +138,7 @@ async def smart_loop():
     wakeup_prompt = await prompt.get_prompt("template", "wakeup")
     wakeup_prompt = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n{wakeup_prompt}"
     context.append(model.Choice(role="user", content=wakeup_prompt))
-    await db.insert_message("smart", "user", wakeup_prompt, "")
+    await db.insert_message("smart", "user", wakeup_prompt, None)
 
     while True:
         system_prompt = await prompt.get_system_prompt("smart")
@@ -99,7 +147,10 @@ async def smart_loop():
         response = None
         for _ in range((await config.get_config()).get("max_retries", 10)):
             try:
-                response = await llm.request(ModelType.smart, request_context)
+                candidate = await llm.request(ModelType.smart, request_context)
+                if not candidate.choices:
+                    raise ValueError("Smart model returned empty choices.")
+                response = candidate
                 break
             except Exception as ex:
                 logging.error(f"Error in smart_loop: {ex}.")
@@ -123,6 +174,8 @@ async def smart_loop():
                     tool_call_id=tool_call.id,
                 ))
                 await db.insert_message("smart", "tool", str(result), json.dumps({"tool_call_id": tool_call.id}), "")
+            if tools.consume_restart_request():
+                await tools.perform_restart()
             continue
         elif choice.finish_reason == "stop":
             logging.info(f"Smart said: {(choice.content or '') + (choice.reasoning_content or '')}")
@@ -135,12 +188,12 @@ async def smart_loop():
             wakeup_prompt = await prompt.get_prompt("template", "wakeup")
             wakeup_prompt = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n{wakeup_prompt}"
             context.append(model.Choice(role="user", content=wakeup_prompt))
-            await db.insert_message("smart", "user", wakeup_prompt, "")
+            await db.insert_message("smart", "user", wakeup_prompt, None)
         else:
             logging.warning(f"Smart model finished with unexpected finish_reason: {choice.finish_reason}. PLEASE CHECK!")
             await asyncio.sleep(5)
 
-async def agent_loop(input: str) -> Tuple[bool, str]:
+async def agent_loop(input: str = "") -> Tuple[bool, str]:
     global _agent_loop_count, _agent_interrupted
     _agent_loop_count += 1
     _agent_interrupted = False
@@ -154,7 +207,7 @@ async def agent_loop(input: str) -> Tuple[bool, str]:
         _agent_loop_count -= 1
 
 
-async def _agent_loop_impl(input: str) -> Tuple[bool, str]:
+async def _agent_loop_impl(input: str = "") -> Tuple[bool, str]:
     # 开始之前，先手动备份一次源码
     result, ex = await tools.backup()
     if not result:
@@ -165,21 +218,29 @@ async def _agent_loop_impl(input: str) -> Tuple[bool, str]:
     
     logging.info(f"Starting agent loop...")
     context = await _load_history("agent")
-    context.append(
-        model.Choice(
-            role="user",
-            content=input
+    if input:
+        context.append(
+            model.Choice(
+                role="user",
+                content=input
+            )
         )
-    )
 
-    for round in range((await config.get_config()).get("agent_model", {}).get("max_loop_rounds", 50)):
+    max_rounds = (await config.get_config()).get("agent_model", {}).get("max_loop_rounds", 50)
+    if not isinstance(max_rounds, int) or max_rounds <= 0:
+        max_rounds = 50
+
+    for round in range(max_rounds):
         system_prompt = await prompt.get_system_prompt("agent")
         request_context = [model.Choice(role="system", content=system_prompt), *context]
         wait_time = 2
         response = None
         for _ in range((await config.get_config()).get("max_retries", 10)):
             try:
-                response = await llm.request(ModelType.agent, request_context)
+                candidate = await llm.request(ModelType.agent, request_context)
+                if not candidate.choices:
+                    raise ValueError("Agent model returned empty choices.")
+                response = candidate
                 break
             except Exception as ex:
                 logging.error(f"Error in agent_loop: {ex}.")
@@ -203,6 +264,11 @@ async def _agent_loop_impl(input: str) -> Tuple[bool, str]:
                     tool_call_id=tool_call.id,
                 ))
                 await db.insert_message("agent", "tool", str(result), json.dumps({"tool_call_id": tool_call.id}), "")
+            if tools.is_restart_requested():
+                logging.info("Agent requested restart. Exiting agent loop...")
+                if not is_smart_loop_running() and tools.consume_restart_request():
+                    await tools.perform_restart()
+                return (True, "Agent 已触发系统重启。")
             continue
         elif choice.finish_reason == "stop":
             logging.info(f"Agent model finished with content. Returning result to \"Smart\" model...")
@@ -210,3 +276,6 @@ async def _agent_loop_impl(input: str) -> Tuple[bool, str]:
         else:
             logging.warning(f"Agent model finished with unexpected finish_reason: {choice.finish_reason}. Returning result to \"Smart\" model...")
             return (False, f"I'm sorry to tell you that system failed to get a valid response from the agent model. Finish reason: {choice.finish_reason}.")
+
+    logging.warning(f"Agent model reached max_loop_rounds ({max_rounds}). Returning result to \"Smart\" model...")
+    return (False, f"Agent 模型已达到最大循环轮数上限（{max_rounds} 轮），未能完成任务。")

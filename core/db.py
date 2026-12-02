@@ -53,12 +53,14 @@ async def insert_message(model: str, role: str, content: str, tool_calls: str|No
 
 async def get_messages(model: str, limit: int = 10):
     """
-    Retrieve the last 'limit' messages from the messages table.
+    Retrieve the last 'limit' messages from the messages table in chronological order.
     """
     c.execute(f'''
         SELECT role, content, reasoning_content, tool_calls, finish_reason, timestamp
         FROM {model}_messages
-        ORDER BY timestamp ASC
+        ORDER BY id DESC
         LIMIT ?
     ''', (limit,))
-    return c.fetchall()
+    rows = c.fetchall()
+    rows.reverse()
+    return rows
