@@ -226,7 +226,7 @@ async def _agent_loop_impl(input: str = "") -> Tuple[bool, str]:
         return (False, ex + "\n" + await prompt.get_prompt("template", "backup_failed"))
     
     logging.info(f"Starting agent loop...")
-    context = await _load_history("agent")
+    context: list[model.Choice] = []
     if input:
         context.append(
             model.Choice(
@@ -262,7 +262,6 @@ async def _agent_loop_impl(input: str = "") -> Tuple[bool, str]:
 
         choice = response.choices[0]
         context.append(choice)
-        await db.insert_message("agent", choice.role, choice.content or "", json.dumps([call.__dict__ for call in choice.tool_calls]) if choice.tool_calls else None, choice.finish_reason, choice.reasoning_content)
         if choice.finish_reason == "tool_calls":
             for tool_call in choice.tool_calls or []:
                 logging.info(f"🔧Tool call: {tool_call.name}. Args: {json.dumps(tool_call.arguments, ensure_ascii=False)[:200]}...")
@@ -272,7 +271,6 @@ async def _agent_loop_impl(input: str = "") -> Tuple[bool, str]:
                     content=str(result),
                     tool_call_id=tool_call.id,
                 ))
-                await db.insert_message("agent", "tool", str(result), json.dumps({"tool_call_id": tool_call.id}), "")
             if tools.is_restart_requested():
                 logging.info("Agent requested restart. Exiting agent loop...")
                 if not is_smart_loop_running() and tools.consume_restart_request():

@@ -18,10 +18,9 @@ async def _record_interrupt(reason: str) -> None:
     from core import db, loop
 
     await db.init_table()
-    content = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n系统运行被中断：{reason}"
-    await db.insert_message("smart", "user", content, "")
-    if loop.was_agent_interrupted():
-        await db.insert_message("agent", "user", content, "")
+    suffix = "（中断时 agent 模型正在执行任务，已中止）" if loop.was_agent_interrupted() else ""
+    content = f"{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n系统运行被中断：{reason}{suffix}"
+    await db.insert_message("smart", "user", content, None)
 
 
 def _register_interrupt_signals() -> None:

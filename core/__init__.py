@@ -73,11 +73,10 @@ async def main():
             else:
                 logging.info(f"Model \"Smart\" decided to customize the rule.")
 
-                await db.insert_message("smart", "user", "assistant已选择自定义唤醒规则", "")
-                await db.insert_message("smart", "assistant", content, "")
-                await db.insert_message("agent", "user", content, "")
+                await db.insert_message("smart", "user", "assistant已选择自定义唤醒规则", None)
+                await db.insert_message("smart", "assistant", content, None)
 
-                result, content = await loop.agent_loop()
+                result, content = await loop.agent_loop(content)
                 if not result:
                     logging.error(f"Agent loop failed: {content}")
                     logging.error(f"Please check the logs for more details. Exiting...")
