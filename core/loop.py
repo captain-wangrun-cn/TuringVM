@@ -83,7 +83,7 @@ async def _load_history(model_name: str) -> list[model.Choice]:
 
 
 def _repair_tool_history(context: list[model.Choice]) -> list[model.Choice]:
-    """确保历史消息中的 tool_calls 与 tool 响应成对闭合，并剔除窗口截断导致的孤立 tool 消息。"""
+    """确保历史消息中的 tool_calls 与 tool 响应成对闭合，并保证对话轮次满足模型调用顺序要求。"""
     repaired: list[model.Choice] = []
     pending_ids: list[str] = []
 
@@ -106,12 +106,20 @@ def _repair_tool_history(context: list[model.Choice]) -> list[model.Choice]:
         if pending_ids:
             _flush_missing_tools()
 
+        # 避免连续两条 assistant 消息导致 function call 出现在非 user/tool 轮次之后
+        if choice.role == "assistant" and repaired and repaired[-1].role == "assistant":
+            repaired.append(model.Choice(role="user", content="继续。"))
+
         repaired.append(choice)
         if choice.role == "assistant" and choice.tool_calls:
             pending_ids = [call.id for call in choice.tool_calls if call.id]
 
     if pending_ids:
         _flush_missing_tools()
+
+    # 窗口截断后若首条消息为 assistant（含 function call），补一条前置 user 轮次
+    if repaired and repaired[0].role != "user":
+        repaired.insert(0, model.Choice(role="user", content="（继续历史对话）"))
 
     return repaired
 
@@ -192,6 +200,7 @@ async def _smart_loop_impl():
         else:
             logging.warning(f"Smart model finished with unexpected finish_reason: {choice.finish_reason}. PLEASE CHECK!")
             await asyncio.sleep(5)
+            context.append(model.Choice(role="user", content="请继续。"))
 
 async def agent_loop(input: str = "") -> Tuple[bool, str]:
     global _agent_loop_count, _agent_interrupted

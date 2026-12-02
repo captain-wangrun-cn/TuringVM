@@ -51,10 +51,19 @@ async def insert_message(model: str, role: str, content: str, tool_calls: str|No
     ''', (role, content, reasoning_content, tool_calls, finish_reason))
     conn.commit()
 
-async def get_messages(model: str, limit: int = 10):
+async def get_messages(model: str, limit: int | None = None):
     """
-    Retrieve the last 'limit' messages from the messages table in chronological order.
+    Retrieve messages from the messages table in chronological order.
+    If limit is provided, only return the latest 'limit' messages.
     """
+    if limit is None:
+        c.execute(f'''
+            SELECT role, content, reasoning_content, tool_calls, finish_reason, timestamp
+            FROM {model}_messages
+            ORDER BY id ASC
+        ''')
+        return c.fetchall()
+
     c.execute(f'''
         SELECT role, content, reasoning_content, tool_calls, finish_reason, timestamp
         FROM {model}_messages
