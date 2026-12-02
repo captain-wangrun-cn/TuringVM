@@ -26,13 +26,15 @@
     "model_name": "text-davinci-003",
     "temperature": 1.15,
     "top_p": 1.0,
-    "effort": "medium"
+    "effort": "medium",
+    "stream": true
   },
   "agent_model": {
     "provider_id": "openai-1",
     "model_name": "text-davinci-003",
     "temperature": 1.15,
     "effort": "medium",
+    "stream": true,
     "max_loop_rounds": 50
   }
 }

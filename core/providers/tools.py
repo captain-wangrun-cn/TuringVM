@@ -9,7 +9,7 @@ from pathlib import Path
 import logging
 from typing import Tuple
 from ..enum import ModelType
-from ..exception import ToolCallingError
+from ..exception import APIError, ToolCallingError
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -18,12 +18,15 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 async def execute_tool(tool_name: str, arguments: dict):
     """
     Executes the specified tool with the given arguments.
+    Returns the tool output or error message string on tool failure.
     """
     try:
         # Get the function object from the current module
         func = globals().get(tool_name)
         if not func or not inspect.iscoroutinefunction(func):
-            raise ToolCallingError(f"Tool \"{tool_name}\" is not available or not a coroutine function.")
+            error_msg = f"Tool \"{tool_name}\" is not available or not a coroutine function."
+            logging.error(error_msg)
+            return error_msg
 
         if "parameters" in arguments and isinstance(arguments["parameters"], dict):
             arguments = arguments["parameters"]
@@ -31,8 +34,16 @@ async def execute_tool(tool_name: str, arguments: dict):
         # Call the function with the provided arguments
         result = await func(**arguments)
         return result
+    except APIError:
+        raise
+    except ToolCallingError as ex:
+        error_msg = str(ex)
+        logging.error(error_msg)
+        return error_msg
     except Exception as ex:
-        raise ToolCallingError(f"Failed to call \"{tool_name}\" tool: {ex}")
+        error_msg = f"Failed to call \"{tool_name}\" tool: {ex}"
+        logging.error(error_msg)
+        return error_msg
 
 def get_tool_list(model: ModelType) -> list[dict]:
     """

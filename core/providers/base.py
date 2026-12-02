@@ -35,6 +35,7 @@ async def get_api_config(model: ModelType) -> dict:
                 "temperature": float,
                 "top_p": float,
                 "effort": str | None,
+                "stream": bool,
             }
     """
     config_content = await config.get_config()
@@ -57,6 +58,7 @@ async def get_api_config(model: ModelType) -> dict:
                 "temperature": model_config.get("temperature"),
                 "top_p": model_config.get("top_p"),
                 "effort": model_config.get("effort", model_info.get("effort")),
+                "stream": model_config.get("stream", model_info.get("stream", True)),
             }
 
     logging.error(f"Provider config for model {model.value} not found.")

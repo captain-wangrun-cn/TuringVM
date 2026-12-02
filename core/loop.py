@@ -16,10 +16,15 @@ from .providers import model, tools
 from datetime import datetime
 
 _agent_loop_count = 0
+_agent_interrupted = False
 
 
 def is_agent_loop_running() -> bool:
     return _agent_loop_count > 0
+
+
+def was_agent_interrupted() -> bool:
+    return _agent_interrupted
 
 
 async def _load_history(model_name: str) -> list[model.Choice]:
@@ -27,13 +32,29 @@ async def _load_history(model_name: str) -> list[model.Choice]:
     context = []
     messages = await db.get_messages(model_name)
     for message in messages:
-        if message[0] == "system":
+        if isinstance(message, dict):
+            role = message.get("role")
+            content = message.get("content")
+            reasoning_content = message.get("reasoning_content")
+            tool_calls_raw = message.get("tool_calls")
+            finish_reason = message.get("finish_reason", "")
+        else:
+            # Support both (role, content, ...) and (id, role, content, ...) schemas
+            offset = 1 if len(message) > 6 or isinstance(message[0], int) else 0
+            role = message[offset]
+            content = message[offset + 1]
+            reasoning_content = message[offset + 2]
+            tool_calls_raw = message[offset + 3]
+            finish_reason = message[offset + 4]
+
+        if not isinstance(role, str) or role == "system":
             continue
+
         tool_calls = None
         tool_call_id = None
-        if message[3]:
-            saved_calls = json.loads(message[3])
-            if message[0] == "tool":
+        if tool_calls_raw:
+            saved_calls = json.loads(tool_calls_raw)
+            if role == "tool":
                 tool_call_id = saved_calls["tool_call_id"]
             else:
                 tool_calls = []
@@ -45,11 +66,11 @@ async def _load_history(model_name: str) -> list[model.Choice]:
                     ))
         context.append(
             model.Choice(
-                role=message[0],
-                content=message[1],
-                reasoning_content=message[2],
+                role=role,
+                content=content,
+                reasoning_content=reasoning_content,
                 tool_calls=tool_calls,
-                finish_reason=message[4],
+                finish_reason=finish_reason,
                 tool_call_id=tool_call_id,
             )
         )
@@ -120,10 +141,15 @@ async def smart_loop():
             await asyncio.sleep(5)
 
 async def agent_loop(input: str) -> Tuple[bool, str]:
-    global _agent_loop_count
+    global _agent_loop_count, _agent_interrupted
     _agent_loop_count += 1
+    _agent_interrupted = False
     try:
         return await _agent_loop_impl(input)
+    except BaseException as ex:
+        if not isinstance(ex, Exception):
+            _agent_interrupted = True
+        raise
     finally:
         _agent_loop_count -= 1
 
