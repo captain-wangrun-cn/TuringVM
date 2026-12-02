@@ -217,8 +217,8 @@ async def agent_loop(input: str = "") -> Tuple[bool, str]:
 
 
 async def _agent_loop_impl(input: str = "") -> Tuple[bool, str]:
-    # 开始之前，先手动备份一次源码
-    result, ex = await tools.backup()
+    # 同一进程内仅在首次进入 agent_loop 时更新基线备份，避免多次调用覆盖可运行版本
+    result, ex = await tools.backup(session_once=True)
     if not result:
         logging.error(f"Failed to backup current version of TuringVM: {ex}")
         logging.error("TO PROTECT SYSTEM SAFETY, AGENT LOOP WILL NOT START. PLEASE CHECK THE LOGS FOR MORE DETAILS.")

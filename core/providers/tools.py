@@ -1,10 +1,13 @@
 import aiofiles
 import asyncio
+import hashlib
+import json
 import os
 import subprocess
 import sys
 import locale
 import inspect
+import time
 import zipfile
 from pathlib import Path
 import logging
@@ -15,6 +18,9 @@ from ..exception import APIError, ToolCallingError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _restart_requested = False
+_session_baseline_root: Path | None = None
+_last_snapshot_digest: str | None = None
+_MAX_BACKUP_HISTORY = 5
 
 
 def is_restart_requested() -> bool:
@@ -247,30 +253,129 @@ async def restore_backup() -> Tuple[bool, str]:
         return (False, str(ex))
 
 
-async def backup() -> Tuple[bool, str]:
+def _collect_backup_files(source_dir: Path) -> list[Path]:
+    excluded_dirs = {".venv", "venv", "__pycache__", ".git", "logs", "backup", ".pytest_cache"}
+    excluded_files = {"turingvm.db", "turingvm.db-wal", "turingvm.db-shm", "turingvm.db-journal", ".startup_guard.json"}
+    files = []
+    for file_path in sorted(source_dir.rglob("*")):
+        if not file_path.is_file():
+            continue
+        rel_parts = file_path.relative_to(source_dir).parts
+        if any(part in excluded_dirs for part in rel_parts):
+            continue
+        if file_path.name in excluded_files or file_path.name.endswith((".db-wal", ".db-shm")):
+            continue
+        files.append(file_path)
+    return files
+
+
+def _compute_backup_digest(source_dir: Path, files: list[Path]) -> str:
+    hasher = hashlib.sha256()
+    for file_path in files:
+        rel_posix = file_path.relative_to(source_dir).as_posix()
+        hasher.update(rel_posix.encode("utf-8"))
+        hasher.update(b"\0")
+        hasher.update(file_path.read_bytes())
+        hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
+def _write_verified_zip(source_dir: Path, files: list[Path], output_zip: Path) -> None:
+    output_zip.parent.mkdir(parents=True, exist_ok=True)
+    temp_zip = output_zip.with_suffix(".zip.tmp")
     try:
-        excluded_dirs = {".venv", "venv", "__pycache__", ".git", "logs", "backup"}
-        excluded_files = {"turingvm.db", "turingvm.db-wal", "turingvm.db-shm", "turingvm.db-journal"}
+        with zipfile.ZipFile(temp_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for file_path in files:
+                zf.write(file_path, arcname=file_path.relative_to(source_dir))
+        with zipfile.ZipFile(temp_zip, mode="r") as archive:
+            corrupt_member = archive.testzip()
+            if corrupt_member:
+                raise zipfile.BadZipFile(f"Corrupt archive member: {corrupt_member}")
+        temp_zip.replace(output_zip)
+    except Exception:
+        if temp_zip.exists():
+            temp_zip.unlink(missing_ok=True)
+        raise
 
-        def _create_zip_sync(source_dir: Path, output_zip: Path) -> Path:
-            output_zip.parent.mkdir(parents=True, exist_ok=True)
-            with zipfile.ZipFile(output_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for file_path in source_dir.rglob("*"):
-                    if not file_path.is_file():
-                        continue
-                    rel_parts = file_path.relative_to(source_dir).parts
-                    if any(part in excluded_dirs for part in rel_parts):
-                        continue
-                    if file_path.name in excluded_files:
-                        continue
-                    zf.write(file_path, arcname=file_path.relative_to(source_dir))
-            return output_zip
 
-        # 备份当前版本源码与配置（排除日志、数据库与虚拟环境，避免恢复时占用冲突或回滚记录）
-        logging.info("Backuping current version of TuringVM...")
-        backup_path = PROJECT_ROOT / "backup" / "turingvm_backup.zip"
-        await asyncio.to_thread(_create_zip_sync, PROJECT_ROOT, backup_path)
-        return (True, "Backup completed successfully")
+def _prune_history(history_dir: Path, limit: int = _MAX_BACKUP_HISTORY) -> None:
+    archives = sorted(history_dir.glob("*.zip"), key=lambda p: (p.stat().st_mtime, p.name))
+    for old_archive in archives[:-limit]:
+        old_archive.unlink(missing_ok=True)
+
+
+def _archive_to_history(history_dir: Path, source_zip: Path, prefix: str) -> None:
+    history_dir.mkdir(parents=True, exist_ok=True)
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    target = history_dir / f"{prefix}_{stamp}.zip"
+    counter = 1
+    while target.exists():
+        target = history_dir / f"{prefix}_{stamp}_{counter}.zip"
+        counter += 1
+    target.write_bytes(source_zip.read_bytes())
+    _prune_history(history_dir)
+
+
+async def backup(session_once: bool = False) -> Tuple[bool, str]:
+    """
+    Create or preserve the recovery baseline backup.
+    When session_once=True, the main recovery zip (turingvm_backup.zip) is only
+    written once per process so repeated agent_loop calls cannot overwrite the
+    last known-good baseline; subsequent calls only record deduplicated
+    incremental snapshots into backup/history/ when files actually change.
+    """
+    global _session_baseline_root, _last_snapshot_digest
+    try:
+        source_dir = PROJECT_ROOT.resolve()
+        backup_dir = source_dir / "backup"
+        backup_path = backup_dir / "turingvm_backup.zip"
+        state_path = backup_dir / ".backup_state.json"
+        history_dir = backup_dir / "history"
+
+        def _backup_sync() -> Tuple[str, str]:
+            files = _collect_backup_files(source_dir)
+            digest = _compute_backup_digest(source_dir, files)
+
+            already_has_session_baseline = (
+                session_once
+                and _session_baseline_root == source_dir
+                and backup_path.is_file()
+            )
+            if already_has_session_baseline:
+                if digest == _last_snapshot_digest:
+                    return digest, "Session baseline backup already exists; no file changes detected"
+                snapshot_path = history_dir / f"snapshot_{time.strftime('%Y%m%d_%H%M%S')}.zip"
+                counter = 1
+                while snapshot_path.exists():
+                    snapshot_path = history_dir / f"snapshot_{time.strftime('%Y%m%d_%H%M%S')}_{counter}.zip"
+                    counter += 1
+                _write_verified_zip(source_dir, files, snapshot_path)
+                _prune_history(history_dir)
+                return digest, f"Session baseline preserved; saved incremental snapshot {snapshot_path.name}"
+
+            saved_digest = None
+            if state_path.is_file():
+                try:
+                    saved_digest = json.loads(state_path.read_text(encoding="utf-8")).get("digest")
+                except (OSError, json.JSONDecodeError):
+                    saved_digest = None
+            if backup_path.is_file() and saved_digest == digest:
+                with zipfile.ZipFile(backup_path, mode="r") as archive:
+                    if archive.testzip() is None:
+                        return digest, "Baseline backup is already up to date"
+
+            if backup_path.is_file():
+                _archive_to_history(history_dir, backup_path, "baseline")
+
+            _write_verified_zip(source_dir, files, backup_path)
+            state_path.write_text(json.dumps({"digest": digest, "updated_at": time.time()}, indent=2), encoding="utf-8")
+            return digest, "Backup completed successfully"
+
+        digest, message = await asyncio.to_thread(_backup_sync)
+        _session_baseline_root = source_dir
+        _last_snapshot_digest = digest
+        logging.info(message)
+        return (True, message)
     except Exception as ex:
         logging.error(f"Failed to backup current version of TuringVM: {ex}")
         return (False, f"{ex}")
